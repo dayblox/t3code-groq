@@ -36,8 +36,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("T3Code-Groq")]
 [assembly: AssemblyDescription("On-launch Groq Whisper patcher and launcher for T3 Code")]
 [assembly: AssemblyProduct("T3Code-Groq")]
-[assembly: AssemblyVersion("1.1.3.0")]
-[assembly: AssemblyFileVersion("1.1.3.0")]
+[assembly: AssemblyVersion("1.1.4.0")]
+[assembly: AssemblyFileVersion("1.1.4.0")]
 
 static class Program
 {
@@ -607,25 +607,36 @@ static class Program
     {
         var patchedEndpointRe = new Regex(
             @"(openai:\s*\{\s*url:\s*"")([^""]+)("",\s*model:\s*"")([^""]+)(""\s*\})");
+        var waveRe = new Regex(@"(const audio = wave\(samples\);)");
+        const string shortAudioGuard = "if (provider === \"openai\" && samples.length < 1600) return \"\";\n\t\t";
         bool alreadyGroqPatched = text.Contains("const __groqWords =")
             || (!text.Contains("api.openai.com/v1/audio/transcriptions") && patchedEndpointRe.IsMatch(text));
 
-        // If already patched for Groq (official or custom proxy URL), update URL and/or model if needed
+        // If already patched for Groq (official or custom proxy URL), update URL, model, and/or short-audio guard if needed
         if (alreadyGroqPatched)
         {
             Match m = patchedEndpointRe.Match(text);
             if (!m.Success)
                 throw new Exception("Patch failed: could not match existing Groq endpoint/model block.");
-            if (m.Groups[2].Value == targetUrl && m.Groups[4].Value == model)
+            string updated = text;
+            bool anyChange = false;
+            if (m.Groups[2].Value != targetUrl || m.Groups[4].Value != model)
             {
-                changed = false;
-                return text;
+                updated = patchedEndpointRe.Replace(
+                    updated,
+                    "$1" + targetUrl.Replace("$", "$$") + "$3" + model.Replace("$", "$$") + "$5",
+                    1);
+                anyChange = true;
             }
-            changed = true;
-            return patchedEndpointRe.Replace(
-                text,
-                "$1" + targetUrl.Replace("$", "$$") + "$3" + model.Replace("$", "$$") + "$5",
-                1);
+            if (!updated.Contains("samples.length < 1600"))
+            {
+                if (!waveRe.IsMatch(updated))
+                    throw new Exception("Patch failed: could not match wave(samples) call in CloudSpeech.transcribe().");
+                updated = waveRe.Replace(updated, shortAudioGuard + "$1", 1);
+                anyChange = true;
+            }
+            changed = anyChange;
+            return updated;
         }
 
         string patched = text;
@@ -662,6 +673,13 @@ static class Program
                 + "\t\tfor (const term of __groqWords) form.append(\"keyterm\", term);\n"
                 + "\t}",
             1);
+
+        // 4. Short-audio guard: Groq Whisper returns HTTP 400 for audio < 0.01s, which traps T3 Code's
+        //    client retryRecording state in a loop on rapid Ctrl+Shift+D double-taps. Returning ""
+        //    for < 0.1s (1600 samples @ 16 kHz) surfaces a clean "No speech heard" state instead.
+        if (!waveRe.IsMatch(patched))
+            throw new Exception("Patch failed: could not match wave(samples) call in CloudSpeech.transcribe().");
+        patched = waveRe.Replace(patched, shortAudioGuard + "$1", 1);
 
         changed = true;
         return patched;
@@ -861,12 +879,12 @@ static class Program
         string key;
         if (skipAsar)
         {
-            key = "v8|skip-asar";
+            key = "v9|skip-asar";
         }
         else
         {
             var info = new FileInfo(asarPath);
-            key = "v8|" + info.Length + "|" + info.LastWriteTimeUtc.Ticks + "|" + targetUrl + "|" + model;
+            key = "v9|" + info.Length + "|" + info.LastWriteTimeUtc.Ticks + "|" + targetUrl + "|" + model;
         }
         if (skipIcon) key += "|skip-icon";
         if (skipName) key += "|skip-name";
