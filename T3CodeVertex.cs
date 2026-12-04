@@ -1,23 +1,27 @@
-// T3 Code (Windows Nightly) — Groq Whisper On-Launch Patcher & Launcher
+// T3 Code (Windows) — Vertex AI Speech-to-Text On-Launch Patcher & Launcher
 // Single-file C# (.NET Framework 4.x, built-in Windows csc.exe, zero dependencies).
 //
 // Compile on any Windows 10/11 PC:
-//   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /optimize+ /target:winexe /out:T3Code-Groq.exe /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll T3CodeGroq.cs
+//   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /optimize+ /target:winexe /out:T3Code-Vertex.exe /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll T3CodeVertex.cs
 //
 // Usage:
-//   T3Code-Groq.exe                       Patch if server.asar (or app.asar icon/name) changed, then launch T3 Code
-//   T3Code-Groq.exe --help                Show CLI options and usage examples
-//   T3Code-Groq.exe --dry-run             Test patch on a temp copy (never touches install)
-//   T3Code-Groq.exe --patch-only          Patch if needed without launching
-//   T3Code-Groq.exe --restore             Restore server.asar.bak (and app.asar.bak if present)
-//   T3Code-Groq.exe --url <endpoint>      Custom transcription endpoint URL (or base URL without /audio/transcriptions)
-//   T3Code-Groq.exe --model whisper-large-v3
-//   T3Code-Groq.exe --skip-asar           Skip server.asar transcription patching (icon/name branding-only mode)
-//   T3Code-Groq.exe --icon                         Pick an icon (.ico / .exe / .dll / .lnk) via Windows file dialog
-//   T3Code-Groq.exe --icon "C:\path\to\Code.exe"   Patch T3 Code's Alt+Tab / window icon (accepts .ico, .exe, .dll)
-//   T3Code-Groq.exe --name "Visual Studio Code"    Patch T3 Code's shortcut name & Alt+Tab window title
-//   T3Code-Groq.exe --create-shortcut              Default T3 Code icon + merged taskbar button
-//   T3Code-Groq.exe --create-shortcut --icon --name "Visual Studio Code"
+//   T3Code-Vertex.exe                                      Patch if needed, then launch T3 Code
+//   T3Code-Vertex.exe --help                               Show CLI options and usage examples
+//   T3Code-Vertex.exe --dry-run                            Test patch on a temp copy (never touches install)
+//   T3Code-Vertex.exe --patch-only                         Patch if needed without launching
+//   T3Code-Vertex.exe --restore                            Restore server.asar.bak, app.asar.bak, and Start Menu shortcut
+//   T3Code-Vertex.exe --credentials "C:\path\vertex-key.json"
+//   T3Code-Vertex.exe --credentials                        Pick a GCP service account JSON via Windows file dialog
+//   T3Code-Vertex.exe --project gen-lang-client-0698143848 Optional (auto-detected from service account JSON)
+//   T3Code-Vertex.exe --location eu                        Vertex AI location (default: eu; also global, us, us-central1, ...)
+//   T3Code-Vertex.exe --model gemini-3.5-transcribe        Vertex AI model (default: gemini-3.5-transcribe)
+//   T3Code-Vertex.exe --mode smart                         Optional transcription mode (smart or verbatim)
+//   T3Code-Vertex.exe --api-version v1beta1                Vertex AI REST API version (default: v1beta1)
+//   T3Code-Vertex.exe --url <endpoint>                     Optional full Vertex/proxy generateContent URL override
+//   T3Code-Vertex.exe --skip-asar                          Skip server.asar transcription patching (icon/name branding-only mode)
+//   T3Code-Vertex.exe --icon [path]                        Patch T3 Code's Alt+Tab / window icon (.ico, .exe, .dll)
+//   T3Code-Vertex.exe --name "My Editor"                   Patch T3 Code's shortcut name & Alt+Tab window title
+//   T3Code-Vertex.exe --create-shortcut                    Create Desktop shortcut + sync Start Menu shortcut
 
 using System;
 using System.Collections;
@@ -33,17 +37,29 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("T3Code-Groq")]
-[assembly: AssemblyDescription("On-launch Groq Whisper patcher and launcher for T3 Code")]
-[assembly: AssemblyProduct("T3Code-Groq")]
-[assembly: AssemblyVersion("1.1.4.0")]
-[assembly: AssemblyFileVersion("1.1.4.0")]
+[assembly: AssemblyTitle("T3Code-Vertex")]
+[assembly: AssemblyDescription("On-launch Vertex AI speech-to-text patcher and launcher for T3 Code")]
+[assembly: AssemblyProduct("T3Code-Vertex")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 
 static class Program
 {
-    const string DefaultGroqUrl = "https://api.groq.com/openai/v1/audio/transcriptions";
-    const string DefaultModel = "whisper-large-v3";
+    const string DefaultModel = "gemini-3.5-transcribe";
+    const string DefaultLocation = "eu";
+    const string DefaultApiVersion = "v1beta1";
     const string DefaultAumid = "com.t3tools.t3code";
+
+    class VertexConfig
+    {
+        public string Model;
+        public string Project;
+        public string Location;
+        public string ApiVersion;
+        public string CredentialsPath;
+        public string CustomUrl;
+        public string Mode;
+    }
 
     [DllImport("kernel32.dll")]
     static extern bool AttachConsole(int dwProcessId);
@@ -69,11 +85,10 @@ static class Program
             if (attachedConsole || Console.IsOutputRedirected)
                 Console.WriteLine(helpText);
             else
-                MessageBox.Show(helpText, "T3Code-Groq Help", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(helpText, "T3Code-Vertex Help", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 0;
         }
 
-        string model = GetOpt(args, "--model", DefaultModel);
         string installDir = GetOpt(
             args,
             "--install-dir",
@@ -90,10 +105,12 @@ static class Program
         string appBackupPath = Path.Combine(installDir, "resources", "app.asar.bak");
         string stateDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "T3Code-Groq");
+            "T3Code-Vertex");
         string statePath = Path.Combine(stateDir, "state.txt");
         string iconConfigPath = Path.Combine(stateDir, "icon.txt");
         string nameConfigPath = Path.Combine(stateDir, "name.txt");
+        string credsConfigPath = Path.Combine(stateDir, "credentials.txt");
+        string defaultKeyPath = Path.Combine(stateDir, "vertex-key.json");
         string logPath = Path.Combine(stateDir, "patcher.log");
 
         bool iconFlagPresent;
@@ -101,19 +118,34 @@ static class Program
         TryGetOptValue(args, "--icon", out iconFlagPresent, out iconOpt);
         string nameOpt = GetOpt(args, "--name", null);
 
+        bool credsFlagPresent;
+        string credsOpt;
+        TryGetOptValueAny(args, out credsFlagPresent, out credsOpt, "--credentials", "--key");
+
         bool urlFlagPresent;
         string urlOpt;
-        TryGetOptValueAny(args, out urlFlagPresent, out urlOpt, "--url", "--groq-url");
+        TryGetOptValueAny(args, out urlFlagPresent, out urlOpt, "--url", "--vertex-url");
+
+        string modelOpt = GetOpt(args, "--model", Environment.GetEnvironmentVariable("T3CODE_VERTEX_MODEL") ?? DefaultModel);
+        string projectOpt = GetOpt(args, "--project", Environment.GetEnvironmentVariable("GOOGLE_CLOUD_PROJECT"));
+        string locationOpt = GetOpt(args, "--location", Environment.GetEnvironmentVariable("GOOGLE_CLOUD_LOCATION") ?? DefaultLocation);
+        string apiVersionOpt = GetOpt(args, "--api-version", Environment.GetEnvironmentVariable("T3CODE_VERTEX_API_VERSION") ?? DefaultApiVersion);
+        string modeOpt = GetOpt(args, "--mode", Environment.GetEnvironmentVariable("T3CODE_VERTEX_MODE"));
 
         try
         {
             if (urlFlagPresent && string.IsNullOrWhiteSpace(urlOpt))
-                throw new ArgumentException("Missing value for --url / --groq-url.");
+                throw new ArgumentException("Missing value for --url / --vertex-url.");
 
-            string rawUrl = !string.IsNullOrWhiteSpace(urlOpt)
-                ? urlOpt
-                : Environment.GetEnvironmentVariable("T3CODE_GROQ_URL");
-            string targetUrl = NormalizeTranscriptionUrl(rawUrl);
+            string customUrl = NormalizeOptionalUrl(
+                !string.IsNullOrWhiteSpace(urlOpt)
+                    ? urlOpt
+                    : Environment.GetEnvironmentVariable("T3CODE_VERTEX_URL"));
+
+            string normalizedMode = NormalizeTranscriptionMode(modeOpt);
+            string normalizedLocation = string.IsNullOrWhiteSpace(locationOpt) ? DefaultLocation : locationOpt.Trim();
+            string normalizedApiVersion = string.IsNullOrWhiteSpace(apiVersionOpt) ? DefaultApiVersion : apiVersionOpt.Trim();
+            string normalizedModel = string.IsNullOrWhiteSpace(modelOpt) ? DefaultModel : modelOpt.Trim();
 
             if (skipIcon)
             {
@@ -125,6 +157,16 @@ static class Program
                 nameOpt = null;
             }
 
+            if (credsFlagPresent && string.IsNullOrEmpty(credsOpt))
+            {
+                credsOpt = PickCredentialsFile();
+                if (string.IsNullOrEmpty(credsOpt))
+                {
+                    Log(logPath, cliMode, "Credentials selection cancelled.");
+                    return 0;
+                }
+            }
+
             if (iconFlagPresent && string.IsNullOrEmpty(iconOpt))
             {
                 iconOpt = PickIconFile();
@@ -134,6 +176,32 @@ static class Program
                     return 0;
                 }
             }
+
+            string activeCredsPath = ResolveCredentialsPath(credsOpt, credsConfigPath, defaultKeyPath);
+            string detectedProject = null;
+            if (!string.IsNullOrEmpty(activeCredsPath))
+            {
+                activeCredsPath = Path.GetFullPath(activeCredsPath);
+                if (File.Exists(activeCredsPath))
+                    ValidateServiceAccountJson(activeCredsPath, out detectedProject);
+                else if (!string.IsNullOrEmpty(credsOpt))
+                    throw new FileNotFoundException("Vertex service account JSON not found at: " + activeCredsPath);
+            }
+
+            string resolvedProject = !string.IsNullOrWhiteSpace(projectOpt)
+                ? projectOpt.Trim()
+                : (!string.IsNullOrWhiteSpace(detectedProject) ? detectedProject.Trim() : "");
+
+            var vcfg = new VertexConfig
+            {
+                Model = normalizedModel,
+                Project = resolvedProject,
+                Location = normalizedLocation,
+                ApiVersion = normalizedApiVersion,
+                CredentialsPath = activeCredsPath ?? "",
+                CustomUrl = customUrl ?? "",
+                Mode = normalizedMode ?? ""
+            };
 
             if (createShortcut)
             {
@@ -157,8 +225,7 @@ static class Program
                     && (!File.Exists(exePath) || !string.Equals(Path.GetFullPath(iconOpt), Path.GetFullPath(exePath), StringComparison.OrdinalIgnoreCase));
 
                 string lnkArgs = BuildShortcutArgs(
-                    targetUrl,
-                    model,
+                    vcfg,
                     skipAsar,
                     skipIcon,
                     skipName,
@@ -167,6 +234,11 @@ static class Program
                 string desc = !string.IsNullOrEmpty(nameOpt) ? nameOpt : defaultAppName;
 
                 CreateMergedShortcut(shortcutPath, selfExe, lnkArgs, iconPath, aumid, toastClsid, desc);
+                if (!skipAsar && !string.IsNullOrEmpty(vcfg.CredentialsPath))
+                {
+                    Directory.CreateDirectory(stateDir);
+                    File.WriteAllText(credsConfigPath, vcfg.CredentialsPath);
+                }
                 if (!skipIcon)
                 {
                     if (customWindowIcon)
@@ -197,8 +269,7 @@ static class Program
                     exePath,
                     customWindowIcon ? iconOpt : null,
                     !string.IsNullOrEmpty(nameOpt) ? nameOpt : null,
-                    targetUrl,
-                    model,
+                    vcfg,
                     skipAsar,
                     skipIcon,
                     skipName,
@@ -231,11 +302,18 @@ static class Program
                 if (File.Exists(statePath)) File.Delete(statePath);
                 if (File.Exists(iconConfigPath)) File.Delete(iconConfigPath);
                 if (File.Exists(nameConfigPath)) File.Delete(nameConfigPath);
+                if (File.Exists(credsConfigPath)) File.Delete(credsConfigPath);
                 return 0;
             }
 
             if (!skipAsar && !File.Exists(asarPath))
                 throw new FileNotFoundException("server.asar not found at: " + asarPath);
+
+            if (!skipAsar && !string.IsNullOrEmpty(credsOpt) && !string.IsNullOrEmpty(vcfg.CredentialsPath))
+            {
+                Directory.CreateDirectory(stateDir);
+                File.WriteAllText(credsConfigPath, vcfg.CredentialsPath);
+            }
 
             string activeIconPath = null;
             if (!skipIcon)
@@ -273,7 +351,7 @@ static class Program
                 }
                 else
                 {
-                    PatchAsar(asarPath, backupPath, targetUrl, model, true, logPath, cliMode);
+                    PatchAsar(asarPath, backupPath, vcfg, true, logPath, cliMode);
                 }
                 if (shouldPatchAppAsar)
                 {
@@ -285,11 +363,11 @@ static class Program
 
             string activeAumid = ResolveAumid(stateDir, GetOpt(args, "--aumid", null));
 
-            // Fast path (<20ms): unchanged size + LastWriteTimeUtc + url + model + icon + name + aumid + Start Menu => launch immediately
-            string expectedState = BuildStateKey(asarPath, targetUrl, model, skipAsar, appAsarPath, activeIconPath, activeName, skipIcon, skipName, activeAumid, stateDir);
+            // Fast path (<20ms): unchanged size + LastWriteTimeUtc + vertex config + icon + name + aumid + Start Menu => launch immediately
+            string expectedState = BuildStateKey(asarPath, vcfg, skipAsar, appAsarPath, activeIconPath, activeName, skipIcon, skipName, activeAumid, stateDir);
             if (File.Exists(statePath) && File.ReadAllText(statePath).Trim() == expectedState)
             {
-                if (!patchOnly) Launch(exePath, activeAumid);
+                if (!patchOnly) Launch(exePath, activeAumid, vcfg);
                 return 0;
             }
 
@@ -299,7 +377,7 @@ static class Program
             }
             else
             {
-                PatchAsar(asarPath, backupPath, targetUrl, model, false, logPath, cliMode);
+                PatchAsar(asarPath, backupPath, vcfg, false, logPath, cliMode);
             }
 
             if (shouldPatchAppAsar)
@@ -315,8 +393,7 @@ static class Program
                 exePath,
                 activeIconPath,
                 activeName,
-                targetUrl,
-                model,
+                vcfg,
                 skipAsar,
                 skipIcon,
                 skipName,
@@ -327,9 +404,9 @@ static class Program
             Directory.CreateDirectory(stateDir);
             File.WriteAllText(
                 statePath,
-                BuildStateKey(asarPath, targetUrl, model, skipAsar, appAsarPath, activeIconPath, activeName, skipIcon, skipName, activeAumid, stateDir));
+                BuildStateKey(asarPath, vcfg, skipAsar, appAsarPath, activeIconPath, activeName, skipIcon, skipName, activeAumid, stateDir));
 
-            if (!patchOnly) Launch(exePath, activeAumid);
+            if (!patchOnly) Launch(exePath, activeAumid, vcfg);
             return 0;
         }
         catch (Exception ex)
@@ -339,7 +416,7 @@ static class Program
                 msg += "\n\nClose T3 Code completely before patching.";
             Log(logPath, cliMode, "ERROR: " + msg);
             if (!cliMode)
-                MessageBox.Show(msg, "T3 Code (Groq)", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(msg, "T3 Code (Vertex AI)", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return 1;
         }
     }
@@ -348,70 +425,130 @@ static class Program
     {
         return string.Join(Environment.NewLine, new[]
         {
-            "T3Code-Groq - On-launch Groq Whisper patcher & branding launcher for T3 Code (Windows)",
+            "T3Code-Vertex - On-launch Vertex AI speech-to-text patcher & branding launcher for T3 Code (Windows)",
             "",
             "Usage:",
-            "  T3Code-Groq.exe [options]",
+            "  T3Code-Vertex.exe [options]",
             "",
-            "Options:",
-            "  --url, --groq-url <url>  Custom transcription endpoint URL (default: " + DefaultGroqUrl + ")",
-            "                           Also reads T3CODE_GROQ_URL. Trailing slashes are trimmed and",
-            "                           /audio/transcriptions is appended automatically if omitted.",
-            "  --model <id>             Groq Whisper model (default: " + DefaultModel + ")",
-            "  --skip-asar, --no-asar   Skip server.asar transcription patching (icon/name branding-only mode)",
-            "  --skip-icon              Skip custom icon patching and shortcut icon override",
-            "  --skip-name              Skip custom window title and shortcut name override",
-            "  --icon [path]            Override window, Alt+Tab, Taskbar, and Start icon (.ico, .exe, .dll).",
-            "                           Omit path to open a Windows file picker.",
-            "  --name \"<title>\"         Override shortcut name, Start Menu name, and Alt+Tab / window title",
-            "  --create-shortcut        Create a merged Desktop shortcut and sync the Start Menu shortcut",
-            "  --shortcut <path>        Custom .lnk output path for --create-shortcut",
-            "  --aumid <id>             Override AppUserModelID for shortcut taskbar merging",
-            "  --dry-run                Verify patching and ASAR integrity on a temp copy without modifying install",
-            "  --patch-only             Patch if needed without launching T3 Code",
-            "  --restore                Restore original server.asar, app.asar, and Start Menu shortcut from backups",
-            "  --install-dir <dir>      Custom T3 Code install directory (default: %LOCALAPPDATA%\\Programs\\t3code",
-            "                           or T3CODE_INSTALL_DIR)",
-            "  -h, --help               Show this help message",
+            "Vertex AI Options:",
+            "  --credentials, --key [path]  Path to GCP service account JSON (vertex-key.json).",
+            "                               Omit path to open a file picker. Also checks T3CODE_VERTEX_CREDENTIALS,",
+            "                               GOOGLE_APPLICATION_CREDENTIALS, %LOCALAPPDATA%\\T3Code-Vertex\\vertex-key.json,",
+            "                               or a JSON path / base64 JSON entered in T3 Code's OpenAI API key field.",
+            "  --project <id>               GCP Project ID (optional; auto-detected from service account JSON or GOOGLE_CLOUD_PROJECT)",
+            "  --location <region>          Vertex AI location (default: " + DefaultLocation + "; e.g. global, us, eu, us-central1)",
+            "  --model <id>                 Vertex AI model (default: " + DefaultModel + "; e.g. gemini-2.5-flash)",
+            "  --mode <smart|verbatim>      Optional audioTranscriptionConfig.mode for gemini-*-transcribe models",
+            "  --api-version <ver>          Vertex AI REST API version (default: " + DefaultApiVersion + ")",
+            "  --url, --vertex-url <url>    Optional full generateContent endpoint URL override (or T3CODE_VERTEX_URL)",
+            "",
+            "Launcher & Branding Options:",
+            "  --skip-asar, --no-asar       Skip server.asar transcription patching (icon/name branding-only mode)",
+            "  --skip-icon                  Skip custom icon patching and shortcut icon override",
+            "  --skip-name                  Skip custom window title and shortcut name override",
+            "  --icon [path]                Override window, Alt+Tab, Taskbar, and Start icon (.ico, .exe, .dll).",
+            "                               Omit path to open a Windows file picker.",
+            "  --name \"<title>\"             Override shortcut name, Start Menu name, and Alt+Tab / window title",
+            "  --create-shortcut            Create a merged Desktop shortcut and sync the Start Menu shortcut",
+            "  --shortcut <path>            Custom .lnk output path for --create-shortcut",
+            "  --aumid <id>                 Override AppUserModelID for shortcut taskbar merging",
+            "  --dry-run                    Verify patching and ASAR integrity on a temp copy without modifying install",
+            "  --patch-only                 Patch if needed without launching T3 Code",
+            "  --restore                    Restore original server.asar, app.asar, and Start Menu shortcut from backups",
+            "  --install-dir <dir>          Custom T3 Code install directory (default: %LOCALAPPDATA%\\Programs\\t3code",
+            "                               or T3CODE_INSTALL_DIR)",
+            "  -h, --help                   Show this help message",
             "",
             "Examples:",
-            "  Standard run (default official Groq URL + optional branding):",
-            "    T3Code-Groq.exe --create-shortcut --icon --name \"My Editor\"",
+            "  Standard Vertex AI setup (gemini-3.5-transcribe on eu):",
+            "    T3Code-Vertex.exe --create-shortcut --credentials \"C:\\Users\\You\\vertex-key.json\"",
             "",
-            "  Custom proxy URL run (full URL or base URL):",
-            "    T3Code-Groq.exe --url https://proxy.example.com/openai/v1/audio/transcriptions",
-            "    T3Code-Groq.exe --url https://proxy.example.com/openai/v1",
+            "  With custom branding + smart mode:",
+            "    T3Code-Vertex.exe --create-shortcut --credentials --mode smart --icon --name \"My Editor\"",
             "",
-            "  Branding-only run (skip server.asar transcription patch, patch icon/name only):",
-            "    T3Code-Groq.exe --skip-asar --icon \"C:\\path\\to\\icon.ico\" --name \"My Editor\""
+            "  Use a regional endpoint or alternate Gemini model:",
+            "    T3Code-Vertex.exe --credentials \"C:\\Users\\You\\vertex-key.json\" --location eu --model gemini-2.5-flash"
         });
     }
 
-    static string NormalizeTranscriptionUrl(string rawUrl)
+    static string NormalizeOptionalUrl(string rawUrl)
     {
         if (string.IsNullOrWhiteSpace(rawUrl))
-            return DefaultGroqUrl;
+            return "";
 
         string trimmed = rawUrl.Trim();
-        int qIdx = trimmed.IndexOf('?');
-        string basePart = (qIdx >= 0 ? trimmed.Substring(0, qIdx) : trimmed).TrimEnd('/');
-        string queryPart = qIdx >= 0 ? trimmed.Substring(qIdx) : "";
-
-        bool isHttps = basePart.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
-        bool isHttp = basePart.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
+        bool isHttps = trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+        bool isHttp = trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
         int schemeLen = isHttps ? 8 : (isHttp ? 7 : 0);
-        if (schemeLen == 0 || basePart.Length <= schemeLen)
-            throw new ArgumentException("Invalid transcription URL (must start with http:// or https://): " + rawUrl);
+        if (schemeLen == 0 || trimmed.Length <= schemeLen)
+            throw new ArgumentException("Invalid Vertex URL (must start with http:// or https://): " + rawUrl);
 
-        if (!basePart.EndsWith("/audio/transcriptions", StringComparison.OrdinalIgnoreCase))
-            basePart += "/audio/transcriptions";
+        return trimmed;
+    }
 
-        return basePart + queryPart;
+    static string NormalizeTranscriptionMode(string rawMode)
+    {
+        if (string.IsNullOrWhiteSpace(rawMode)) return "";
+        string upper = rawMode.Trim().ToUpperInvariant();
+        if (upper != "SMART" && upper != "VERBATIM")
+            throw new ArgumentException("Invalid --mode value (expected 'smart' or 'verbatim'): " + rawMode);
+        return upper;
+    }
+
+    static string ResolveCredentialsPath(string cliOpt, string credsConfigPath, string defaultKeyPath)
+    {
+        if (!string.IsNullOrWhiteSpace(cliOpt))
+            return cliOpt.Trim();
+
+        string envCustom = Environment.GetEnvironmentVariable("T3CODE_VERTEX_CREDENTIALS");
+        if (!string.IsNullOrWhiteSpace(envCustom))
+            return envCustom.Trim();
+
+        if (File.Exists(credsConfigPath))
+        {
+            string saved = File.ReadAllText(credsConfigPath).Trim();
+            if (!string.IsNullOrEmpty(saved) && File.Exists(saved))
+                return saved;
+        }
+
+        string envGoogle = Environment.GetEnvironmentVariable("GOOGLE_APPLICATION_CREDENTIALS");
+        if (!string.IsNullOrWhiteSpace(envGoogle))
+            return envGoogle.Trim();
+
+        if (File.Exists(defaultKeyPath))
+            return defaultKeyPath;
+
+        return "";
+    }
+
+    static void ValidateServiceAccountJson(string path, out string projectId)
+    {
+        projectId = null;
+        string json = File.ReadAllText(path, Encoding.UTF8);
+        Dictionary<string, object> obj;
+        try
+        {
+            obj = NewJson().Deserialize<Dictionary<string, object>>(json);
+        }
+        catch (Exception ex)
+        {
+            throw new Exception("Invalid JSON in Vertex credentials file (" + path + "): " + ex.Message);
+        }
+        if (obj == null)
+            throw new Exception("Empty Vertex credentials JSON file: " + path);
+
+        object emailObj, keyObj, projObj;
+        string clientEmail = obj.TryGetValue("client_email", out emailObj) ? emailObj as string : null;
+        string privateKey = obj.TryGetValue("private_key", out keyObj) ? keyObj as string : null;
+        if (string.IsNullOrWhiteSpace(clientEmail) || string.IsNullOrWhiteSpace(privateKey))
+            throw new Exception("Vertex credentials JSON must contain 'client_email' and 'private_key': " + path);
+
+        if (obj.TryGetValue("project_id", out projObj))
+            projectId = projObj as string;
     }
 
     static string BuildShortcutArgs(
-        string targetUrl,
-        string model,
+        VertexConfig vcfg,
         bool skipAsar,
         bool skipIcon,
         bool skipName,
@@ -425,10 +562,20 @@ static class Program
         }
         else
         {
-            if (!string.IsNullOrEmpty(targetUrl) && !string.Equals(targetUrl, DefaultGroqUrl, StringComparison.OrdinalIgnoreCase))
-                argParts.Add("--url \"" + targetUrl.Replace("\"", "\\\"") + "\"");
-            if (!string.IsNullOrEmpty(model) && !string.Equals(model, DefaultModel, StringComparison.Ordinal))
-                argParts.Add("--model \"" + model.Replace("\"", "\\\"") + "\"");
+            if (!string.IsNullOrEmpty(vcfg.CredentialsPath))
+                argParts.Add("--credentials \"" + vcfg.CredentialsPath.Replace("\"", "\\\"") + "\"");
+            if (!string.IsNullOrEmpty(vcfg.Project))
+                argParts.Add("--project \"" + vcfg.Project.Replace("\"", "\\\"") + "\"");
+            if (!string.IsNullOrEmpty(vcfg.Location) && !string.Equals(vcfg.Location, DefaultLocation, StringComparison.OrdinalIgnoreCase))
+                argParts.Add("--location \"" + vcfg.Location.Replace("\"", "\\\"") + "\"");
+            if (!string.IsNullOrEmpty(vcfg.Model) && !string.Equals(vcfg.Model, DefaultModel, StringComparison.Ordinal))
+                argParts.Add("--model \"" + vcfg.Model.Replace("\"", "\\\"") + "\"");
+            if (!string.IsNullOrEmpty(vcfg.Mode))
+                argParts.Add("--mode \"" + vcfg.Mode.ToLowerInvariant() + "\"");
+            if (!string.IsNullOrEmpty(vcfg.ApiVersion) && !string.Equals(vcfg.ApiVersion, DefaultApiVersion, StringComparison.OrdinalIgnoreCase))
+                argParts.Add("--api-version \"" + vcfg.ApiVersion.Replace("\"", "\\\"") + "\"");
+            if (!string.IsNullOrEmpty(vcfg.CustomUrl))
+                argParts.Add("--url \"" + vcfg.CustomUrl.Replace("\"", "\\\"") + "\"");
         }
         if (skipIcon)
             argParts.Add("--skip-icon");
@@ -496,6 +643,19 @@ static class Program
         }
     }
 
+    static string PickCredentialsFile()
+    {
+        Application.EnableVisualStyles();
+        using (var dlg = new OpenFileDialog())
+        {
+            dlg.Title = "Select GCP Service Account JSON (vertex-key.json)";
+            dlg.Filter = "Service Account JSON (*.json)|*.json|All files (*.*)|*.*";
+            dlg.CheckFileExists = true;
+            dlg.DereferenceLinks = true;
+            return dlg.ShowDialog() == DialogResult.OK ? dlg.FileName : null;
+        }
+    }
+
     static string PickIconFile()
     {
         Application.EnableVisualStyles();
@@ -526,7 +686,7 @@ static class Program
         return Path.Combine(dir, "T3 Code (Nightly).exe");
     }
 
-    static void Launch(string exePath, string aumid)
+    static void Launch(string exePath, string aumid, VertexConfig vcfg)
     {
         if (!File.Exists(exePath))
             throw new FileNotFoundException("T3 Code executable not found at: " + exePath);
@@ -538,6 +698,19 @@ static class Program
         };
         if (!string.IsNullOrEmpty(aumid))
             psi.EnvironmentVariables["T3CODE_DESKTOP_APP_USER_MODEL_ID"] = aumid;
+        if (vcfg != null)
+        {
+            if (!string.IsNullOrEmpty(vcfg.CredentialsPath))
+            {
+                psi.EnvironmentVariables["T3CODE_VERTEX_CREDENTIALS"] = vcfg.CredentialsPath;
+                if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GOOGLE_APPLICATION_CREDENTIALS")))
+                    psi.EnvironmentVariables["GOOGLE_APPLICATION_CREDENTIALS"] = vcfg.CredentialsPath;
+            }
+            if (!string.IsNullOrEmpty(vcfg.Project))
+                psi.EnvironmentVariables["GOOGLE_CLOUD_PROJECT"] = vcfg.Project;
+            if (!string.IsNullOrEmpty(vcfg.Location))
+                psi.EnvironmentVariables["GOOGLE_CLOUD_LOCATION"] = vcfg.Location;
+        }
         Process.Start(psi);
     }
 
@@ -603,86 +776,258 @@ static class Program
         return cur.TryGetValue("files", out finalFiles) ? finalFiles as Dictionary<string, object> : null;
     }
 
-    static string PatchCloudSpeechSource(string text, string targetUrl, string model, out bool changed)
+    static string BuildVertexHelpersJs(VertexConfig vcfg)
     {
-        var patchedEndpointRe = new Regex(
-            @"(openai:\s*\{\s*url:\s*"")([^""]+)("",\s*model:\s*"")([^""]+)(""\s*\})");
-        var waveRe = new Regex(@"(const audio = wave\(samples\);)");
-        const string shortAudioGuard = "if (provider === \"openai\" && samples.length < 1600) return \"\";\n\t\t";
-        bool alreadyGroqPatched = text.Contains("const __groqWords =")
-            || (!text.Contains("api.openai.com/v1/audio/transcriptions") && patchedEndpointRe.IsMatch(text));
-
-        // If already patched for Groq (official or custom proxy URL), update URL, model, and/or short-audio guard if needed
-        if (alreadyGroqPatched)
+        var cfgMap = new Dictionary<string, object>
         {
-            Match m = patchedEndpointRe.Match(text);
-            if (!m.Success)
-                throw new Exception("Patch failed: could not match existing Groq endpoint/model block.");
-            string updated = text;
-            bool anyChange = false;
-            if (m.Groups[2].Value != targetUrl || m.Groups[4].Value != model)
-            {
-                updated = patchedEndpointRe.Replace(
-                    updated,
-                    "$1" + targetUrl.Replace("$", "$$") + "$3" + model.Replace("$", "$$") + "$5",
-                    1);
-                anyChange = true;
-            }
-            if (!updated.Contains("samples.length < 1600"))
-            {
-                if (!waveRe.IsMatch(updated))
-                    throw new Exception("Patch failed: could not match wave(samples) call in CloudSpeech.transcribe().");
-                updated = waveRe.Replace(updated, shortAudioGuard + "$1", 1);
-                anyChange = true;
-            }
-            changed = anyChange;
-            return updated;
+            { "model", vcfg.Model ?? DefaultModel },
+            { "project", vcfg.Project ?? "" },
+            { "location", vcfg.Location ?? DefaultLocation },
+            { "apiVersion", vcfg.ApiVersion ?? DefaultApiVersion },
+            { "credentialsPath", vcfg.CredentialsPath ?? "" },
+            { "customUrl", vcfg.CustomUrl ?? "" },
+            { "mode", vcfg.Mode ?? "" }
+        };
+        string cfgJson = NewJson().Serialize(cfgMap);
+
+        var sb = new StringBuilder();
+        sb.Append("/*T3VERTEX_HELPERS*/\n");
+        sb.Append("const __t3VertexCfg = ").Append(cfgJson).Append(";\n");
+        sb.Append("let __t3VertexTokenCache = { keyId: \"\", token: \"\", expiresAt: 0 };\n");
+        sb.Append("function __t3VertexBuiltin(name) {\n");
+        sb.Append("\tif (typeof process.getBuiltinModule === \"function\") return process.getBuiltinModule(name);\n");
+        sb.Append("\treturn __require(name);\n");
+        sb.Append("}\n");
+        sb.Append("function __t3VertexB64Url(input) {\n");
+        sb.Append("\tconst buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), \"utf8\");\n");
+        sb.Append("\treturn buf.toString(\"base64\").replace(/\\+/g, \"-\").replace(/\\//g, \"_\").replace(/=+$/, \"\");\n");
+        sb.Append("}\n");
+        sb.Append("function __t3VertexParseSa(raw) {\n");
+        sb.Append("\ttry {\n");
+        sb.Append("\t\tconst obj = JSON.parse(raw);\n");
+        sb.Append("\t\tif (obj && typeof obj.client_email === \"string\" && typeof obj.private_key === \"string\") return obj;\n");
+        sb.Append("\t} catch {}\n");
+        sb.Append("\treturn null;\n");
+        sb.Append("}\n");
+        sb.Append("function __t3VertexLoadSa(keyInput) {\n");
+        sb.Append("\tconst fs = __t3VertexBuiltin(\"node:fs\");\n");
+        sb.Append("\tconst trimmed = typeof keyInput === \"string\" ? keyInput.trim() : \"\";\n");
+        sb.Append("\tif (trimmed) {\n");
+        sb.Append("\t\tif (trimmed.startsWith(\"{\")) {\n");
+        sb.Append("\t\t\tconst sa = __t3VertexParseSa(trimmed);\n");
+        sb.Append("\t\t\tif (sa) return { sa, keyId: sa.private_key_id || sa.client_email };\n");
+        sb.Append("\t\t}\n");
+        sb.Append("\t\tif (trimmed.startsWith(\"eyJ\")) {\n");
+        sb.Append("\t\t\ttry {\n");
+        sb.Append("\t\t\t\tconst sa = __t3VertexParseSa(Buffer.from(trimmed, \"base64\").toString(\"utf8\"));\n");
+        sb.Append("\t\t\t\tif (sa) return { sa, keyId: sa.private_key_id || sa.client_email };\n");
+        sb.Append("\t\t\t} catch {}\n");
+        sb.Append("\t\t}\n");
+        sb.Append("\t\tif (/\\.json$/i.test(trimmed)) {\n");
+        sb.Append("\t\t\ttry {\n");
+        sb.Append("\t\t\t\tif (fs.existsSync(trimmed)) {\n");
+        sb.Append("\t\t\t\t\tconst sa = __t3VertexParseSa(fs.readFileSync(trimmed, \"utf8\"));\n");
+        sb.Append("\t\t\t\t\tif (sa) return { sa, keyId: trimmed + \":\" + (sa.private_key_id || sa.client_email) };\n");
+        sb.Append("\t\t\t\t}\n");
+        sb.Append("\t\t\t} catch {}\n");
+        sb.Append("\t\t}\n");
+        sb.Append("\t}\n");
+        sb.Append("\tconst candidates = [\n");
+        sb.Append("\t\t__t3VertexCfg.credentialsPath,\n");
+        sb.Append("\t\tprocess.env.T3CODE_VERTEX_CREDENTIALS,\n");
+        sb.Append("\t\tprocess.env.GOOGLE_APPLICATION_CREDENTIALS\n");
+        sb.Append("\t];\n");
+        sb.Append("\tfor (const p of candidates) {\n");
+        sb.Append("\t\tif (!p || typeof p !== \"string\") continue;\n");
+        sb.Append("\t\ttry {\n");
+        sb.Append("\t\t\tif (!fs.existsSync(p)) continue;\n");
+        sb.Append("\t\t\tconst sa = __t3VertexParseSa(fs.readFileSync(p, \"utf8\"));\n");
+        sb.Append("\t\t\tif (sa) return { sa, keyId: p + \":\" + (sa.private_key_id || sa.client_email) };\n");
+        sb.Append("\t\t} catch {}\n");
+        sb.Append("\t}\n");
+        sb.Append("\treturn null;\n");
+        sb.Append("}\n");
+        sb.Append("function __t3VertexSignJwt(sa) {\n");
+        sb.Append("\tconst crypto = __t3VertexBuiltin(\"node:crypto\");\n");
+        sb.Append("\tconst now = Math.floor(Date.now() / 1000);\n");
+        sb.Append("\tconst tokenUri = (typeof sa.token_uri === \"string\" && sa.token_uri) ? sa.token_uri : \"https://oauth2.googleapis.com/token\";\n");
+        sb.Append("\tconst header = __t3VertexB64Url(JSON.stringify({ alg: \"RS256\", typ: \"JWT\" }));\n");
+        sb.Append("\tconst payload = __t3VertexB64Url(JSON.stringify({\n");
+        sb.Append("\t\tiss: sa.client_email,\n");
+        sb.Append("\t\tsub: sa.client_email,\n");
+        sb.Append("\t\taud: tokenUri,\n");
+        sb.Append("\t\tscope: \"https://www.googleapis.com/auth/cloud-platform\",\n");
+        sb.Append("\t\tiat: now,\n");
+        sb.Append("\t\texp: now + 3600\n");
+        sb.Append("\t}));\n");
+        sb.Append("\tconst signingInput = header + \".\" + payload;\n");
+        sb.Append("\tconst signer = crypto.createSign(\"RSA-SHA256\");\n");
+        sb.Append("\tsigner.update(signingInput);\n");
+        sb.Append("\tsigner.end();\n");
+        sb.Append("\tconst sig = __t3VertexB64Url(signer.sign(sa.private_key));\n");
+        sb.Append("\treturn { tokenUri, jwt: signingInput + \".\" + sig };\n");
+        sb.Append("}\n");
+        sb.Append("function __t3VertexBuildUrl(sa) {\n");
+        sb.Append("\tif (__t3VertexCfg.customUrl) return __t3VertexCfg.customUrl;\n");
+        sb.Append("\tconst project = __t3VertexCfg.project || process.env.GOOGLE_CLOUD_PROJECT || (sa && sa.project_id) || \"\";\n");
+        sb.Append("\tif (!project) return \"\";\n");
+        sb.Append("\tconst location = __t3VertexCfg.location || process.env.GOOGLE_CLOUD_LOCATION || \"eu\";\n");
+        sb.Append("\tconst apiVersion = __t3VertexCfg.apiVersion || \"v1beta1\";\n");
+        sb.Append("\tconst model = __t3VertexCfg.model || \"gemini-3.5-transcribe\";\n");
+        sb.Append("\tconst host = (location === \"global\" || location === \"eu\" || location === \"us\") ? \"aiplatform.googleapis.com\" : (location + \"-aiplatform.googleapis.com\");\n");
+        sb.Append("\treturn \"https://\" + host + \"/\" + encodeURIComponent(apiVersion) + \"/projects/\" + encodeURIComponent(project) + \"/locations/\" + encodeURIComponent(location) + \"/publishers/google/models/\" + encodeURIComponent(model) + \":generateContent\";\n");
+        sb.Append("}\n");
+        sb.Append("function __t3VertexCollectDictionary(options) {\n");
+        sb.Append("\tconst customTerms = Array.isArray(options && options.speechCustomWords) ? options.speechCustomWords.map(({ term }) => term) : [];\n");
+        sb.Append("\tconst rawWords = speechRecognitionWords(options && options.speechHints, customTerms);\n");
+        sb.Append("\tconst vocab = [];\n");
+        sb.Append("\tconst seen = new Set();\n");
+        sb.Append("\tfor (const w of rawWords) {\n");
+        sb.Append("\t\tconst term = typeof w === \"string\" ? w.trim() : \"\";\n");
+        sb.Append("\t\tif (!term || seen.has(term)) continue;\n");
+        sb.Append("\t\tseen.add(term);\n");
+        sb.Append("\t\tvocab.push(term);\n");
+        sb.Append("\t\tif (vocab.length >= 1000) break;\n");
+        sb.Append("\t}\n");
+        sb.Append("\treturn vocab;\n");
+        sb.Append("}\n");
+        sb.Append("function __t3VertexBuildBody(audio, language, options) {\n");
+        sb.Append("\tconst model = __t3VertexCfg.model || \"gemini-3.5-transcribe\";\n");
+        sb.Append("\tconst vocab = __t3VertexCollectDictionary(options);\n");
+        sb.Append("\tconst b64 = Buffer.from(audio).toString(\"base64\");\n");
+        sb.Append("\tif (model.toLowerCase().includes(\"transcribe\")) {\n");
+        sb.Append("\t\tconst atc = {};\n");
+        sb.Append("\t\tif (language && language !== \"auto\") atc.languageCodes = [language];\n");
+        sb.Append("\t\tif (vocab.length > 0) atc.customVocabulary = vocab;\n");
+        sb.Append("\t\tif (__t3VertexCfg.mode) atc.mode = __t3VertexCfg.mode;\n");
+        sb.Append("\t\tconst genCfg = Object.keys(atc).length > 0 ? { audioTranscriptionConfig: atc } : {};\n");
+        sb.Append("\t\treturn {\n");
+        sb.Append("\t\t\tcontents: [{ role: \"user\", parts: [{ inlineData: { mimeType: \"audio/wav\", data: b64 } }] }],\n");
+        sb.Append("\t\t\tgenerationConfig: genCfg\n");
+        sb.Append("\t\t};\n");
+        sb.Append("\t}\n");
+        sb.Append("\tlet prompt = \"Transcribe the spoken audio accurately. Output only the transcript text with no commentary or timestamps.\";\n");
+        sb.Append("\tif (language && language !== \"auto\") prompt += \" Language: \" + language + \".\";\n");
+        sb.Append("\tif (vocab.length > 0) prompt += \" Prefer these exact spellings when heard: \" + vocab.join(\", \") + \".\";\n");
+        sb.Append("\treturn {\n");
+        sb.Append("\t\tcontents: [{ role: \"user\", parts: [{ text: prompt }, { inlineData: { mimeType: \"audio/wav\", data: b64 } }] }],\n");
+        sb.Append("\t\tgenerationConfig: { temperature: 0 }\n");
+        sb.Append("\t};\n");
+        sb.Append("}\n");
+        sb.Append("function __t3VertexExtractText(data) {\n");
+        sb.Append("\tif (!data || typeof data !== \"object\") return \"\";\n");
+        sb.Append("\tif (typeof data.text === \"string\") return data.text;\n");
+        sb.Append("\tconst parts = data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;\n");
+        sb.Append("\tif (Array.isArray(parts)) return parts.map((p) => (p && typeof p.text === \"string\" ? p.text : \"\")).join(\"\").trim();\n");
+        sb.Append("\treturn \"\";\n");
+        sb.Append("}\n");
+        sb.Append("/*END_T3VERTEX_HELPERS*/\n");
+        return sb.ToString();
+    }
+
+    static string BuildVertexTranscribeBlockJs(string redactFnName)
+    {
+        var sb = new StringBuilder();
+        sb.Append("/*T3VERTEX_TRANSCRIBE*/\n");
+        sb.Append("\t\tif (provider === \"openai\") {\n");
+        sb.Append("\t\t\tif (samples.length < 1600) return \"\";\n");
+        sb.Append("\t\t\tconst audio = wave(samples);\n");
+        sb.Append("\t\t\tconst unavailable = () => new CloudSpeechError({ provider, reason: \"unavailable\" });\n");
+        sb.Append("\t\t\tconst current = (yield* credentials)[provider];\n");
+        sb.Append("\t\t\tif (!current || !sameCredential(source, current)) return yield* new CloudSpeechError({\n");
+        sb.Append("\t\t\t\tprovider,\n");
+        sb.Append("\t\t\t\treason: current ? \"key-changed\" : \"missing-key\"\n");
+        sb.Append("\t\t\t});\n");
+        sb.Append("\t\t\tlet __bearer = \"\";\n");
+        sb.Append("\t\t\tlet __sa = null;\n");
+        sb.Append("\t\t\tif (key.startsWith(\"ya29.\")) {\n");
+        sb.Append("\t\t\t\t__bearer = key;\n");
+        sb.Append("\t\t\t} else {\n");
+        sb.Append("\t\t\t\tconst __loaded = __t3VertexLoadSa(key);\n");
+        sb.Append("\t\t\t\tif (!__loaded) return yield* new CloudSpeechError({ provider, reason: \"rejected-key\" });\n");
+        sb.Append("\t\t\t\t__sa = __loaded.sa;\n");
+        sb.Append("\t\t\t\tconst __nowMs = Date.now();\n");
+        sb.Append("\t\t\t\tif (__t3VertexTokenCache.token && __t3VertexTokenCache.keyId === __loaded.keyId && __nowMs < __t3VertexTokenCache.expiresAt - 60000) {\n");
+        sb.Append("\t\t\t\t\t__bearer = __t3VertexTokenCache.token;\n");
+        sb.Append("\t\t\t\t} else {\n");
+        sb.Append("\t\t\t\t\tlet __jwtInfo;\n");
+        sb.Append("\t\t\t\t\ttry { __jwtInfo = __t3VertexSignJwt(__sa); } catch { return yield* new CloudSpeechError({ provider, reason: \"rejected-key\" }); }\n");
+        sb.Append("\t\t\t\t\tconst __tokReq = post(__jwtInfo.tokenUri).pipe(bodyJsonUnsafe({\n");
+        sb.Append("\t\t\t\t\t\tgrant_type: \"urn:ietf:params:oauth:grant-type:jwt-bearer\",\n");
+        sb.Append("\t\t\t\t\t\tassertion: __jwtInfo.jwt\n");
+        sb.Append("\t\t\t\t\t}));\n");
+        sb.Append("\t\t\t\t\tconst __tokRes = yield* execute(__tokReq).pipe(mapError(unavailable));\n");
+        sb.Append("\t\t\t\t\tif (__tokRes.status < 200 || __tokRes.status >= 300) return yield* new CloudSpeechError({ provider, reason: \"rejected-key\" });\n");
+        sb.Append("\t\t\t\t\tconst __tokJson = yield* __tokRes.json.pipe(mapError(unavailable));\n");
+        sb.Append("\t\t\t\t\tif (!__tokJson || typeof __tokJson.access_token !== \"string\") return yield* new CloudSpeechError({ provider, reason: \"rejected-key\" });\n");
+        sb.Append("\t\t\t\t\t__bearer = __tokJson.access_token;\n");
+        sb.Append("\t\t\t\t\t__t3VertexTokenCache = {\n");
+        sb.Append("\t\t\t\t\t\tkeyId: __loaded.keyId,\n");
+        sb.Append("\t\t\t\t\t\ttoken: __bearer,\n");
+        sb.Append("\t\t\t\t\t\texpiresAt: __nowMs + (Number(__tokJson.expires_in) || 3600) * 1000\n");
+        sb.Append("\t\t\t\t\t};\n");
+        sb.Append("\t\t\t\t}\n");
+        sb.Append("\t\t\t}\n");
+        sb.Append("\t\t\tconst __vUrl = __t3VertexBuildUrl(__sa);\n");
+        sb.Append("\t\t\tif (!__vUrl) return yield* unavailable();\n");
+        sb.Append("\t\t\tconst __vReq = post(__vUrl).pipe(bearerToken(").Append(redactFnName).Append("(__bearer)), bodyJsonUnsafe(__t3VertexBuildBody(audio, language, options)));\n");
+        sb.Append("\t\t\tconst __vRes = yield* execute(__vReq).pipe(mapError(unavailable));\n");
+        sb.Append("\t\t\tif (__vRes.status < 200 || __vRes.status >= 300) {\n");
+        sb.Append("\t\t\t\tif (__vRes.status === 401) __t3VertexTokenCache.token = \"\";\n");
+        sb.Append("\t\t\t\treturn yield* new CloudSpeechError({\n");
+        sb.Append("\t\t\t\t\tprovider,\n");
+        sb.Append("\t\t\t\t\treason: __vRes.status === 429 ? \"rate-limit\" : [401, 402, 403].includes(__vRes.status) ? \"rejected-key\" : __vRes.status === 404 ? \"model-unavailable\" : \"unavailable\"\n");
+        sb.Append("\t\t\t\t});\n");
+        sb.Append("\t\t\t}\n");
+        sb.Append("\t\t\tconst __vJson = yield* __vRes.json.pipe(mapError(unavailable));\n");
+        sb.Append("\t\t\tconst text = __t3VertexExtractText(__vJson);\n");
+        sb.Append("\t\t\tconst corrected = applySpeechAliases(text, options.speechCustomWords);\n");
+        sb.Append("\t\t\treturn (options.speechRemoveFillerWords ? removeSpeechFillerWords(corrected, language, options.speechCorrectionWord) : corrected).trim();\n");
+        sb.Append("\t\t}\n");
+        sb.Append("\t\t/*END_T3VERTEX_TRANSCRIBE*/\n\t\t");
+        return sb.ToString();
+    }
+
+    static string PatchCloudSpeechSource(string text, VertexConfig vcfg, out bool changed)
+    {
+        var bearerRe = new Regex(
+            @"bearerToken\(([A-Za-z_$][A-Za-z0-9_$]*)\(key\)\)");
+        Match bm = bearerRe.Match(text);
+        if (!bm.Success)
+            throw new Exception("Patch failed: could not locate bearerToken(<redact>(key)) in CloudSpeech.transcribe().");
+        string redactFnName = bm.Groups[1].Value;
+
+        string helpersBlock = BuildVertexHelpersJs(vcfg);
+        string transcribeBlock = BuildVertexTranscribeBlockJs(redactFnName);
+
+        var helpersRe = new Regex(@"/\*T3VERTEX_HELPERS\*/[\s\S]*?/\*END_T3VERTEX_HELPERS\*/\r?\n?");
+        var transcribeRe = new Regex(@"/\*T3VERTEX_TRANSCRIBE\*/[\s\S]*?/\*END_T3VERTEX_TRANSCRIBE\*/[ \t]*\r?\n?[ \t]*");
+
+        string updated = text;
+        bool hasHelpers = helpersRe.IsMatch(updated);
+        bool hasTranscribe = transcribeRe.IsMatch(updated);
+
+        if (hasHelpers && hasTranscribe)
+        {
+            string next = helpersRe.Replace(updated, helpersBlock.Replace("$", "$$"), 1);
+            next = transcribeRe.Replace(next, transcribeBlock.Replace("$", "$$"), 1);
+            changed = !string.Equals(next, text, StringComparison.Ordinal);
+            return next;
         }
 
-        string patched = text;
+        // Fresh injection into stock CloudSpeech.ts
+        var cloudClassRe = new Regex(@"(var CloudSpeech = class extends )");
+        if (!cloudClassRe.IsMatch(updated))
+            throw new Exception("Patch failed: could not locate 'var CloudSpeech = class extends' anchor.");
+        updated = cloudClassRe.Replace(updated, helpersBlock.Replace("$", "$$") + "$1", 1);
 
-        // 1. Endpoint URL + model
-        var endpointRe = new Regex(
-            @"(openai:\s*\{\s*url:\s*)""https://api\.openai\.com/v1/audio/transcriptions""(,\s*model:\s*)""gpt-transcribe""(\s*\})");
-        if (!endpointRe.IsMatch(patched))
-            throw new Exception("Patch failed: could not match OpenAI endpoint/model block.");
-        patched = endpointRe.Replace(
-            patched,
-            "$1\"" + targetUrl.Replace("$", "$$") + "\"$2\"" + model.Replace("$", "$$") + "\"$3",
-            1);
-
-        // 2. Language field (`languages[]` -> `language`)
-        var langRe = new Regex(
-            @"form\.set\(provider === ""openai"" \? ""languages\[\]"" : ""language"", language\)");
-        if (!langRe.IsMatch(patched))
-            throw new Exception("Patch failed: could not match language form field in audioBody().");
-        patched = langRe.Replace(patched, "form.set(\"language\", language)", 1);
-
-        // 3. Custom vocabulary (`keywords[]` -> `prompt` for Groq; preserve `keyterm` for xAI)
-        var kwRe = new Regex(
-            @"for \(const term of (speechRecognitionWords\([^\n]+\))\) \{\s*if \(provider === ""openai"" && /\[<>\\r\\n\]/\.test\(term\)\) continue;\s*form\.append\(provider === ""openai"" \? ""keywords\[\]"" : ""keyterm"", term\);\s*\}");
-        if (!kwRe.IsMatch(patched))
-            throw new Exception("Patch failed: could not match keywords[] vocabulary loop in audioBody().");
-        patched = kwRe.Replace(
-            patched,
-            "const __groqWords = $1;\n"
-                + "\tif (provider === \"openai\") {\n"
-                + "\t\tconst __prompt = __groqWords.join(\", \").slice(0, 800);\n"
-                + "\t\tif (__prompt) form.set(\"prompt\", __prompt);\n"
-                + "\t} else {\n"
-                + "\t\tfor (const term of __groqWords) form.append(\"keyterm\", term);\n"
-                + "\t}",
-            1);
-
-        // 4. Short-audio guard: Groq Whisper returns HTTP 400 for audio < 0.01s, which traps T3 Code's
-        //    client retryRecording state in a loop on rapid Ctrl+Shift+D double-taps. Returning ""
-        //    for < 0.1s (1600 samples @ 16 kHz) surfaces a clean "No speech heard" state instead.
-        if (!waveRe.IsMatch(patched))
-            throw new Exception("Patch failed: could not match wave(samples) call in CloudSpeech.transcribe().");
-        patched = waveRe.Replace(patched, shortAudioGuard + "$1", 1);
+        var waveRe = new Regex(@"(const audio = wave\(samples\);)");
+        if (!waveRe.IsMatch(updated))
+            throw new Exception("Patch failed: could not locate 'const audio = wave(samples);' in CloudSpeech.transcribe().");
+        updated = waveRe.Replace(updated, transcribeBlock.Replace("$", "$$") + "$1", 1);
 
         changed = true;
-        return patched;
+        return updated;
     }
 
     static Dictionary<string, object> ComputeIntegrity(byte[] data, int blockSize)
@@ -730,60 +1075,97 @@ static class Program
         }
     }
 
-    static void PatchAsar(string asarPath, string backupPath, string targetUrl, string model, bool dryRun, string logPath, bool cliMode)
+    static bool IsLegacyGroqPatched(string txt)
+    {
+        return txt.Contains("const __groqWords =")
+            || txt.Contains("api.groq.com/openai/v1/audio/transcriptions");
+    }
+
+    static string FindCloudSpeechBundle(FileStream src, out Dictionary<string, object> tree, out long headerSize, out string targetName, out Dictionary<string, object> targetEntry)
+    {
+        tree = ReadAsarHeader(src, out headerSize);
+        var dist = GetFilesDict(tree, "apps", "server", "dist");
+        if (dist == null) throw new Exception("Could not find apps/server/dist in server.asar.");
+
+        targetName = null;
+        targetEntry = null;
+
+        foreach (var kv in dist)
+        {
+            var entry = kv.Value as Dictionary<string, object>;
+            if (entry == null || entry.ContainsKey("unpacked") || entry.ContainsKey("files")) continue;
+            if (!(kv.Key.EndsWith(".mjs") || kv.Key.EndsWith(".js") || kv.Key.EndsWith(".cjs"))) continue;
+
+            long off = long.Parse(entry["offset"].ToString());
+            int sz = Convert.ToInt32(entry["size"]);
+            byte[] buf = new byte[sz];
+            src.Seek(headerSize + off, SeekOrigin.Begin);
+            ReadExact(src, buf, 0, sz);
+            string txt = Encoding.UTF8.GetString(buf);
+            if (txt.Contains("t3/speech/CloudSpeech")
+                || txt.Contains("api.openai.com/v1/audio/transcriptions")
+                || txt.Contains("/*T3VERTEX_HELPERS*/")
+                || IsLegacyGroqPatched(txt))
+            {
+                targetName = kv.Key;
+                targetEntry = entry;
+                return txt;
+            }
+        }
+
+        throw new Exception("Could not locate CloudSpeech bundle inside apps/server/dist.");
+    }
+
+    static void PatchAsar(string asarPath, string backupPath, VertexConfig vcfg, bool dryRun, string logPath, bool cliMode)
     {
         string outPath = dryRun
-            ? Path.Combine(Path.GetTempPath(), "server-groq-dryrun-" + DateTime.UtcNow.Ticks + ".asar")
+            ? Path.Combine(Path.GetTempPath(), "server-vertex-dryrun-" + DateTime.UtcNow.Ticks + ".asar")
             : asarPath + ".tmp";
+
+        string sourceAsarPath = asarPath;
+        bool migratedFromLegacyGroq = false;
+
+        // If server.asar still has a legacy Groq patch, start cleanly from server.asar.bak if available
+        using (var probe = new FileStream(asarPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Dictionary<string, object> pTree;
+            long pHeader;
+            string pName;
+            Dictionary<string, object> pEntry;
+            string pTxt = FindCloudSpeechBundle(probe, out pTree, out pHeader, out pName, out pEntry);
+            if (IsLegacyGroqPatched(pTxt))
+            {
+                if (File.Exists(backupPath))
+                {
+                    sourceAsarPath = backupPath;
+                    migratedFromLegacyGroq = true;
+                    Log(logPath, cliMode, "Detected legacy Groq patch in server.asar; rebasing cleanly on server.asar.bak.");
+                }
+                else
+                {
+                    throw new Exception("server.asar has a legacy Groq patch and server.asar.bak was not found. Reinstall or update T3 Code first.");
+                }
+            }
+        }
 
         string targetName = null;
         int oldSize = 0;
         int newSize = 0;
-        bool wasAlreadyPatched = false;
+        bool wasAlreadyVertexPatched = false;
 
-        using (var src = new FileStream(asarPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var src = new FileStream(sourceAsarPath, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
+            Dictionary<string, object> tree;
             long headerSize;
-            var tree = ReadAsarHeader(src, out headerSize);
-            var dist = GetFilesDict(tree, "apps", "server", "dist");
-            if (dist == null) throw new Exception("Could not find apps/server/dist in server.asar.");
+            Dictionary<string, object> targetEntry;
+            string targetText = FindCloudSpeechBundle(src, out tree, out headerSize, out targetName, out targetEntry);
 
-            Dictionary<string, object> targetEntry = null;
-            string targetText = null;
-
-            foreach (var kv in dist)
-            {
-                var entry = kv.Value as Dictionary<string, object>;
-                if (entry == null || entry.ContainsKey("unpacked") || entry.ContainsKey("files")) continue;
-                if (!(kv.Key.EndsWith(".mjs") || kv.Key.EndsWith(".js") || kv.Key.EndsWith(".cjs"))) continue;
-
-                long off = long.Parse(entry["offset"].ToString());
-                int sz = Convert.ToInt32(entry["size"]);
-                byte[] buf = new byte[sz];
-                src.Seek(headerSize + off, SeekOrigin.Begin);
-                ReadExact(src, buf, 0, sz);
-                string txt = Encoding.UTF8.GetString(buf);
-                if (txt.Contains("api.openai.com/v1/audio/transcriptions")
-                    || txt.Contains(targetUrl)
-                    || txt.Contains(DefaultGroqUrl)
-                    || txt.Contains("const __groqWords ="))
-                {
-                    targetName = kv.Key;
-                    targetEntry = entry;
-                    targetText = txt;
-                    break;
-                }
-            }
-
-            if (targetEntry == null)
-                throw new Exception("Could not locate CloudSpeech bundle inside apps/server/dist.");
-
-            wasAlreadyPatched = !targetText.Contains("api.openai.com/v1/audio/transcriptions");
+            wasAlreadyVertexPatched = targetText.Contains("/*T3VERTEX_HELPERS*/");
             bool changed;
-            string patchedText = PatchCloudSpeechSource(targetText, targetUrl, model, out changed);
-            if (!changed)
+            string patchedText = PatchCloudSpeechSource(targetText, vcfg, out changed);
+            if (!changed && !migratedFromLegacyGroq)
             {
-                Log(logPath, cliMode, "server.asar (" + targetName + ") is already patched for " + targetUrl + " (" + model + ").");
+                Log(logPath, cliMode, "server.asar (" + targetName + ") is already patched for Vertex AI (" + vcfg.Model + " @ " + vcfg.Location + ").");
                 return;
             }
 
@@ -838,23 +1220,30 @@ static class Program
                         throw new Exception("Verification failed: SHA-256 mismatch in rewritten ASAR.");
                 }
             }
-            if (!Encoding.UTF8.GetString(vBuf).Contains(targetUrl))
-                throw new Exception("Verification failed: transcription URL missing in rewritten ASAR.");
+            string vTxt = Encoding.UTF8.GetString(vBuf);
+            if (!vTxt.Contains("/*T3VERTEX_HELPERS*/") || !vTxt.Contains("/*T3VERTEX_TRANSCRIBE*/"))
+                throw new Exception("Verification failed: Vertex AI markers missing in rewritten ASAR.");
         }
+
+        string targetDesc = !string.IsNullOrEmpty(vcfg.CustomUrl)
+            ? vcfg.CustomUrl + " (" + vcfg.Model + ")"
+            : "Vertex AI " + vcfg.Model + " (" + vcfg.Location + ", " + vcfg.ApiVersion
+                + (!string.IsNullOrEmpty(vcfg.Project) ? ", project=" + vcfg.Project : ", project=from-json")
+                + (!string.IsNullOrEmpty(vcfg.Mode) ? ", mode=" + vcfg.Mode : "") + ")";
 
         if (dryRun)
         {
             File.Delete(outPath);
             Log(logPath, cliMode,
-                "DRY RUN PASSED: " + targetName + " patched -> " + targetUrl + " (" + model + ", " + oldSize + " -> " + newSize + " bytes, verified integrity). Real install untouched.");
+                "DRY RUN PASSED: " + targetName + " patched -> " + targetDesc + " (" + oldSize + " -> " + newSize + " bytes, verified integrity). Real install untouched.");
             return;
         }
 
-        if (!wasAlreadyPatched || !File.Exists(backupPath))
+        if (!migratedFromLegacyGroq && (!wasAlreadyVertexPatched || !File.Exists(backupPath)))
             File.Copy(asarPath, backupPath, true);
         File.Delete(asarPath);
         File.Move(outPath, asarPath);
-        Log(logPath, cliMode, "Patched " + targetName + " -> " + targetUrl + " (" + model + "). Backup saved to server.asar.bak.");
+        Log(logPath, cliMode, "Patched " + targetName + " -> " + targetDesc + ". Backup saved to server.asar.bak.");
     }
 
     static string SanitizeFileName(string name)
@@ -865,8 +1254,7 @@ static class Program
 
     static string BuildStateKey(
         string asarPath,
-        string targetUrl,
-        string model,
+        VertexConfig vcfg,
         bool skipAsar,
         string appAsarPath,
         string iconPath,
@@ -879,12 +1267,19 @@ static class Program
         string key;
         if (skipAsar)
         {
-            key = "v9|skip-asar";
+            key = "v10-vertex|skip-asar";
         }
         else
         {
             var info = new FileInfo(asarPath);
-            key = "v9|" + info.Length + "|" + info.LastWriteTimeUtc.Ticks + "|" + targetUrl + "|" + model;
+            key = "v10-vertex|" + info.Length + "|" + info.LastWriteTimeUtc.Ticks
+                + "|" + (vcfg.Model ?? "")
+                + "|" + (vcfg.Project ?? "")
+                + "|" + (vcfg.Location ?? "")
+                + "|" + (vcfg.ApiVersion ?? "")
+                + "|" + (vcfg.CredentialsPath ?? "").ToLowerInvariant()
+                + "|" + (vcfg.CustomUrl ?? "")
+                + "|" + (vcfg.Mode ?? "");
         }
         if (skipIcon) key += "|skip-icon";
         if (skipName) key += "|skip-name";
@@ -951,11 +1346,11 @@ static class Program
     {
         string jsLit = NewJson().Serialize(customName);
         string replacement =
-            "/*T3GROQ_TITLE*/window.setTitle(" + jsLit + ");\n"
+            "/*T3VERTEX_TITLE*/window.setTitle(" + jsLit + ");\n"
             + "\t\twindow.on(\"page-title-updated\", (event) => {\n"
             + "\t\t\tevent.preventDefault();\n"
             + "\t\t\twindow.setTitle(" + jsLit + ");\n"
-            + "\t\t});/*END_T3GROQ_TITLE*/";
+            + "\t\t});/*END_T3VERTEX_TITLE*/";
 
         if (text.Contains(replacement))
         {
@@ -963,7 +1358,7 @@ static class Program
             return text;
         }
 
-        var existingRe = new Regex(@"/\*T3GROQ_TITLE\*/[\s\S]*?/\*END_T3GROQ_TITLE\*/");
+        var existingRe = new Regex(@"/\*(?:T3VERTEX_TITLE|T3GROQ_TITLE)\*/[\s\S]*?/\*(?:END_T3VERTEX_TITLE|END_T3GROQ_TITLE)\*/");
         if (existingRe.IsMatch(text))
         {
             changed = true;
@@ -981,7 +1376,7 @@ static class Program
 
     static string RestoreMainWindowTitleSource(string text, out bool changed)
     {
-        var existingRe = new Regex(@"/\*T3GROQ_TITLE\*/[\s\S]*?/\*END_T3GROQ_TITLE\*/");
+        var existingRe = new Regex(@"/\*(?:T3VERTEX_TITLE|T3GROQ_TITLE)\*/[\s\S]*?/\*(?:END_T3VERTEX_TITLE|END_T3GROQ_TITLE)\*/");
         if (!existingRe.IsMatch(text))
         {
             changed = false;
@@ -1458,8 +1853,10 @@ static class Program
         if (!string.IsNullOrWhiteSpace(explicitAumid))
             return explicitAumid.Trim();
         string baseAumid = DetectT3Aumid(stateDir) ?? DefaultAumid;
-        if (!baseAumid.EndsWith(".groq", StringComparison.OrdinalIgnoreCase))
-            baseAumid += ".groq";
+        if (baseAumid.EndsWith(".groq", StringComparison.OrdinalIgnoreCase))
+            baseAumid = baseAumid.Substring(0, baseAumid.Length - 5);
+        if (!baseAumid.EndsWith(".vertex", StringComparison.OrdinalIgnoreCase))
+            baseAumid += ".vertex";
         return baseAumid;
     }
 
@@ -1530,8 +1927,7 @@ static class Program
         string exePath,
         string activeIconPath,
         string activeName,
-        string targetUrl,
-        string model,
+        VertexConfig vcfg,
         bool skipAsar,
         bool skipIcon,
         bool skipName,
@@ -1611,7 +2007,7 @@ static class Program
             catch { }
         }
 
-        string lnkArgs = BuildShortcutArgs(targetUrl, model, skipAsar, skipIcon, skipName, activeIconPath, activeName);
+        string lnkArgs = BuildShortcutArgs(vcfg, skipAsar, skipIcon, skipName, activeIconPath, activeName);
         string iconPath = !string.IsNullOrEmpty(activeIconPath)
             ? activeIconPath
             : (File.Exists(exePath) ? exePath : selfExe);
